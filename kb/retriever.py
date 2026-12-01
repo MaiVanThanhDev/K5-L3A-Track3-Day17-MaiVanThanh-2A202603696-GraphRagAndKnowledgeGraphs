@@ -14,6 +14,7 @@ import os
 import re
 from collections import Counter
 from functools import lru_cache
+from typing import Any
 
 from . import config
 
@@ -63,8 +64,21 @@ class BM25:
                                          / (tf(q,D) + k1 * (1 - b + b * |D| / avgdl))
         Tokens missing from the vocabulary contribute 0.
         """
-        # Part 2 — TODO: implement the BM25 formula above
-        raise NotImplementedError("TODO(Part 2): implement the BM25 formula above")
+        n = len(self.tf)
+        result = [0.0] * n
+        if n == 0 or self.avgdl == 0:
+            return result
+
+        for q in set(query):
+            idf = self.idf.get(q)
+            if idf is None:
+                continue
+            for i in range(n):
+                f = self.tf[i].get(q, 0)
+                if f > 0:
+                    denom = f + self.k1 * (1.0 - self.b + self.b * self.len[i] / self.avgdl)
+                    result[i] += idf * (f * (self.k1 + 1.0)) / denom
+        return result
 
     def top(self, query: list[str], k: int) -> list[tuple[int, float]]:
         s = self.scores(query)
@@ -72,13 +86,16 @@ class BM25:
         return [(i, s[i]) for i in ranked[:k] if s[i] > 0]
 
 
-def rrf(rankings: list[list[int]], k: int = 60) -> list[tuple[int, float]]:
+def rrf(rankings: list[list[Any]], k: int = 60) -> list[tuple[Any, float]]:
     """Reciprocal Rank Fusion of several ranked id lists (best first).
 
     Returns [(id, fused_score)] sorted by score, highest first. Rank starts at 1.
     """
-    # Part 2 — TODO: sum 1/(k+rank) over the lists
-    raise NotImplementedError("TODO(Part 2): sum 1/(k+rank) over the lists")
+    fused: dict[Any, float] = {}
+    for ranking in rankings:
+        for rank, doc in enumerate(ranking, start=1):
+            fused[doc] = fused.get(doc, 0.0) + 1.0 / (k + rank)
+    return sorted(fused.items(), key=lambda x: x[1], reverse=True)
 
 
 # ------------------------------------------------------------------ embeddings (optional)

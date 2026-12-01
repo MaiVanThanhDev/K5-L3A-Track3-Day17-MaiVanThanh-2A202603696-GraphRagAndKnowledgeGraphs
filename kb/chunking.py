@@ -45,8 +45,65 @@ def heading_chunks(page: dict, max_chars: int = 2000) -> list[dict]:
         most ~max_chars, each piece keeping the same breadcrumb.
       * Chunk text = breadcrumb + "\\n\\n" + body. Use _chunk() to build the dict.
     """
-    # Part 2 — TODO: walk the lines, track the heading path, flush a chunk per section
-    raise NotImplementedError("TODO(Part 2): walk the lines, track the heading path, flush a chunk per section")
+    in_code = False
+    path: list[tuple[int, str]] = []
+    buf: list[str] = []
+    chunks: list[dict] = []
+
+    def emit(breadcrumb: str, body: str) -> None:
+        text = f"{breadcrumb}\n\n{body}"
+        chunks.append(_chunk(page, len(chunks), breadcrumb, text))
+
+    def flush() -> None:
+        body = "\n".join(buf).strip()
+        buf.clear()
+        if not body:
+            return
+
+        breadcrumb = " > ".join([page["title"]] + [t for _, t in path])
+
+        if len(body) <= max_chars:
+            emit(breadcrumb, body)
+            return
+
+        paragraphs = [p.strip() for p in body.split("\n\n") if p.strip()]
+        piece = ""
+        for p in paragraphs:
+            if not piece:
+                piece = p
+            elif len(piece) + 2 + len(p) <= max_chars:
+                piece += "\n\n" + p
+            else:
+                emit(breadcrumb, piece)
+                piece = p
+        if piece:
+            emit(breadcrumb, piece)
+
+    for line in page["markdown"].splitlines():
+        if _FENCE.match(line):
+            in_code = not in_code
+            buf.append(line)
+            continue
+
+        if in_code:
+            buf.append(line)
+            continue
+
+        m = _HEADING.match(line)
+        if m:
+            level = len(m.group(1))
+            heading_text = m.group(2).strip()
+            if level == 1:
+                continue
+            flush()
+            while path and path[-1][0] >= level:
+                path.pop()
+            path.append((level, heading_text))
+        else:
+            buf.append(line)
+
+    flush()
+    return chunks
 
 
 def _chunk(page: dict, i: int, breadcrumb: str, text: str) -> dict:

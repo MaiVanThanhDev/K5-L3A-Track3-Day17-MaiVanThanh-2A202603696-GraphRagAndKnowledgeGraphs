@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import sys
 from functools import lru_cache
+from typing import Any
 
 from . import llm
 from .crawl import load_pages
@@ -84,11 +85,50 @@ def _context(evidence: dict[str, dict]) -> str:
 def judge(question: str, evidence: dict[str, dict], history: list[dict]) -> dict:
     """Ask the fast model for a sufficiency verdict + next action. Always returns a dict with
     keys sufficient (bool), missing (str), action (str), arg (str)."""
-    # Part 3 — TODO: build the prompt (question, evidence, previous actions), call llm.chat with
-    raise NotImplementedError("TODO(Part 3): build the prompt (question, evidence, previous actions), call llm.chat with")
+    # 1. Tạo prompt gồm đầy đủ ngữ cảnh và ràng buộc
+    slugs = sorted({item["slug"] for item in evidence.values() if item.get("slug")})
+    history_lines = [
+        f"- {h.get('action', '')}: {h.get('arg', '')}"
+        for h in history
+    ]
+    history_text = "\n".join(history_lines) if history_lines else "(none)"
+    slugs_text = ", ".join(slugs) if slugs else "(none)"
+
+    prompt = (
+        f"Question: {question}\n\n"
+        f"Evidence:\n{_context(evidence)}\n\n"
+        f"Already collected page slugs: {slugs_text}\n\n"
+        f"Action history:\n{history_text}\n\n"
+        "Do not repeat a previous action."
+    )
+
+    # 2. Gọi model
+    text = llm.chat(prompt, system=JUDGE_SYSTEM, tier="fast")
+
+    # 3. Chuẩn hoá kết quả để không bao giờ sập
+    d = llm.parse_json(text, default={})
+    if not isinstance(d, dict):
+        d = {}
+
+    sufficient = bool(d.get("sufficient", False))
+    missing = str(d.get("missing") or "")
+    action = str(d.get("action") or "answer").strip()
+    arg = str(d.get("arg") or "").strip()
+
+    if action not in TOOLS and action != "answer":
+        action = "answer"
+    if sufficient:
+        action = "answer"
+
+    return {
+        "sufficient": sufficient,
+        "missing": missing,
+        "action": action,
+        "arg": arg,
+    }
 
 
-def answer(question: str, max_steps: int = 4) -> dict:
+def answer(question: str, max_steps: int = 4) -> dict[str, Any]:
     """Run the loop. Returns {answer, pages, steps, sufficient, trace, context_tokens}.
 
     1. Start with tool_search(question).
@@ -98,8 +138,45 @@ def answer(question: str, max_steps: int = 4) -> dict:
     3. generate(question, context). Record whether the last verdict was sufficient: that is the
        signal for *selective generation* (you may abstain when it is False).
     """
-    # Part 3 — TODO: implement the loop described above
-    raise NotImplementedError("TODO(Part 3): implement the loop described above")
+    # Khối 1: Khởi tạo bằng search ban đầu
+    evidence: dict[str, dict[str, Any]] = {
+        item["id"]: item for item in tool_search(question)
+    }
+    trace: list[dict[str, Any]] = []
+
+    # Khối 2: Vòng lặp tối đa max_steps lần
+    for _ in range(max_steps):
+        v = judge(question, evidence, trace)
+        trace.append(v)
+
+        if v["action"] == "answer" or not v["arg"]:
+            v["added"] = []
+            break
+
+        items = TOOLS[v["action"]](v["arg"])
+        new = [item for item in items if item["id"] not in evidence]
+        v["added"] = [item["id"] for item in new]
+
+        if not new:
+            break
+
+        for item in new:
+            evidence[item["id"]] = item
+
+    # Khối 3: Sinh câu trả lời
+    context = _context(evidence)
+    text = generate(question, context)
+
+    # Khối 4: Trả về dict đủ 6 khoá
+    pages = list(dict.fromkeys(item["slug"] for item in evidence.values()))
+    return {
+        "answer": text,
+        "pages": pages,
+        "steps": len(trace),
+        "sufficient": trace[-1]["sufficient"] if trace else False,
+        "trace": trace,
+        "context_tokens": llm.approx_tokens(context),
+    }
 
 
 if __name__ == "__main__":
